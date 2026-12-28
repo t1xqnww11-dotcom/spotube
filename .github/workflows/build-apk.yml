@@ -6,7 +6,7 @@ on:
     branches: [master]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   apk:
@@ -14,6 +14,23 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+
+      # One fixed signing key, so a new APK installs over the previous one
+      - name: Set up signing
+        env:
+          KEY: ${{ secrets.APK_SIGNING_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::Add the APK_SIGNING_KEY secret first"
+            exit 1
+          fi
+          echo "$KEY" | base64 --decode > "$RUNNER_TEMP/signing.jks"
+          cat >> composeApp/local.properties <<EOF
+          release.signing.storeFile=$RUNNER_TEMP/signing.jks
+          release.signing.storePassword=android
+          release.signing.keyAlias=spotube
+          release.signing.keyPassword=android
+          EOF
 
       - uses: actions/setup-java@v6
         with:
@@ -27,8 +44,12 @@ jobs:
 
       - run: chmod +x gradlew && ./gradlew :composeApp:assembleStableDebug
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: spotube-apk
-          path: composeApp/build/outputs/apk/**/*.apk
-          if-no-files-found: error
+      - name: Publish to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk=$(find composeApp/build/outputs/apk -name '*.apk' | head -1)
+          cp "$apk" spotube.apk
+          gh release create "build-$GITHUB_RUN_NUMBER" spotube.apk \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Build $GITHUB_RUN_NUMBER" --notes "Debug build" --latest
